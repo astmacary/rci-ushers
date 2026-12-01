@@ -39,6 +39,12 @@
 .cal-ann-more{display:flex;gap:12px;align-items:flex-start;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .cal-ann-more p{flex:1;margin:0;white-space:pre-line;color:var(--muted);font-size:14px}
 .cal-ann-more .flyer{margin-left:auto}
+.svc-bar{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 10px}
+.svc-chip{border:1.5px solid var(--line);background:var(--surface);color:var(--fg);border-radius:999px;padding:7px 14px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.svc-chip.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff)}
+.svc-chip.svc-add{border-style:dashed;border-color:var(--accent);color:var(--accent);background:transparent}
+.svc-ask{margin:0 0 12px}.svc-ask-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.svc-ask-row select,.svc-ask-row input{flex:1 1 160px}
+.svc-h{margin:14px 0 6px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
 </style>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -709,7 +715,7 @@ const CONFIG = {
 
 const onAppHost = !CONFIG.appHosts || CONFIG.appHosts.some(h => h.startsWith(".") ? location.hostname.endsWith(h) : location.hostname === h);
 // Bump together with CACHE in sw.js whenever the app changes.
-const APP_VERSION = "134";
+const APP_VERSION = "135";
 const DEMO = !CONFIG.clientId || /[?&]demo\b/.test(location.search) || !onAppHost;
 const SCOPES = ["User.Read", "User.ReadBasic.All", "Sites.ReadWrite.All"];
 
@@ -1554,9 +1560,9 @@ function calAnnCard(a){
 }
 function eventsOn(k){
   const md = k.slice(5);
-  const a = assignments().filter(i => lc(i.status) === "accepted" && i.date === k).sort((x,y) => (x.fullName||"").localeCompare(y.fullName||"") || roleText(x).localeCompare(roleText(y)));
+  const a = assignments().filter(i => lc(i.status) === "accepted" && (i.date === k && inSvc(i, svcNow(k)))).sort((x,y) => (x.fullName||"").localeCompare(y.fullName||"") || roleText(x).localeCompare(roleText(y)));
   const b = S.items.filter(i => isProfile(i) && !i.gone && i.birthday && i.birthday.slice(5) === md);
-  const none = S.items.some(i => i.date === k && lc(i.category) === lc(CONFIG.noServiceCategory));
+  const none = S.items.some(i => (i.date === k && inSvc(i, svcNow(k))) && lc(i.category) === lc(CONFIG.noServiceCategory));
   return { a, b, none, n: annsOn(k) };
 }
 /* Calendar roster: photo squares or a list, picked with two icons beside the day's heading (remembered per phone). */
@@ -1600,7 +1606,7 @@ function viewCalendar(){
   const altar = ev.a.filter(i => i.slot === 2 || isAltarName(i.role)).map(i => [i, i.role]);
   const rowsOf = list => list.map(([i, place]) => `<div class="row"><div class="who">${avatar(i, "mini")}<b>${esc(i.fullName || "Unassigned")}</b></div><span>${esc(place)}</span></div>`).join("");
   const frame = (title, list) => list.length ? `<h3 class="section-label group-h">${title}</h3>${rosterBlock(list.map(([i]) => i), i => (list.find(([x]) => x === i) || [])[1] || "")}` : "";
-  const team = frame("Ushers", ushers) + frame("Altar Workers", altar);
+  const team = bySvc(ev.a, l => frame("Ushers", l.filter(i => i.slot !== 2 && filled(i.role) && !isAltarName(i.role)).map(i => [i, i.role])) + frame("Altar Workers", l.filter(i => i.slot === 2 || isAltarName(i.role)).map(i => [i, i.role])));
   const bdayRows = ev.b.map(p => `<div class="row bday"><div class="who">${avatar(p, "mini")}<b>${esc(p.fullName)}</b></div><span>Birthday 🎂</span></div>`).join("");
   return `<section class="panel cal-panel">
       <div class="cal-head"><h2>${m.toLocaleDateString(undefined,{month:"long",year:"numeric"})}</h2>
@@ -1641,7 +1647,7 @@ function backBar(title){ return `<div class="page-h"><button class="back" data-a
 
 function viewTeam(){
   const k = S.arg;
-  const list = assignments().filter(i => i.date === k && approved(i)).sort(byDate);
+  const list = assignments().filter(i => (i.date === k && inSvc(i, svcNow(k))) && approved(i)).sort(byDate);
   // Same split as the Calendar: Ushers (Usher Placement) and Altar Workers (Altar Worker Placement, or an usher placement named "Altar Worker…").
   const isAltarName = v => /altar\s*worker/i.test(v || "");
   const ushers = list.filter(i => i.slot !== 2 && filled(i.role) && !isAltarName(i.role));
@@ -1862,7 +1868,7 @@ function templateMissing(rows){
   return rosterPeople().filter(p => !isNonActive(p) && !have.some(i => (p.email && i.email === p.email) || (p.fullName && lc(i.fullName) === lc(p.fullName)) || profileOf(i)?.id === p.id));
 }
 function mostCommon(vals){ const n = {}; vals.forEach(v => { n[v] = (n[v] || 0) + 1; }); return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || ""; }
-const templateCategory = rows => mostCommon(rows.filter(i => !isNoService(i) && svcFilled(i.category) && !NOT_A_SERVICE.includes(i.category)).map(i => i.category));
+const templateCategory = rows => svcNow(S.adminDate) || mostCommon(rows.filter(i => !isNoService(i) && svcFilled(i.category) && !NOT_A_SERVICE.includes(i.category)).map(i => i.category));
 const templateCallTime = rows => mostCommon(rows.filter(i => !isNoService(i) && i.call).map(i => i.call));
 /* One staff row for a date (Add Staff and the Sunday/Wednesday preload): Usher's Name and Name from the Roster,
    Usher Placement "--", Status Pending, Archive Status Active, Call Time copied from the date. */
@@ -1900,7 +1906,7 @@ async function preloadSchedule(force){
     for (const k of preloadDates()){
       const ledger = await readLedger();
       if (Number(ledger[k] || 0) >= top) continue;
-      const local = S.items.filter(i => !isProfile(i) && i.date === k);
+      const local = S.items.filter(i => !isProfile(i) && (i.date === k && inSvc(i, svcNow(k))));
       let since;
       if (local.some(isNoService)) since = Infinity;
       else {
@@ -1972,14 +1978,58 @@ function adminPickField(){
 }
 const adminDateList = base => [...new Set([...base, ...(S.adminExtra ? [S.adminExtra] : [])])].sort();
 
+/* ---------- More than one service on a day (Dec 1, 2026) ----------
+   A "service" is a Service Category on a date (e.g. Dec 6: Sunday Morning and Sunday Evening). On Edit Schedule a day
+   with two services gets a chip per service and only the picked service's people are shown, edited and added
+   (svcNow(k) is the picked one; every "rows on this date" filter in the app also checks inSvc). "＋ Add Service" adds
+   another one. RCI Serve's church calendar can add a service for every team: it writes one blank "marker" row
+   (date + Service Category, nothing else), which isn't shown as a card. The Calendar lists each service under its own heading. */
+const isSvcCat = c => { c = String(c || "").trim(); return svcFilled(c) && !NOT_A_SERVICE.includes(c) && lc(c) !== lc(CONFIG.noServiceCategory)
+  && lc(c) !== lc(CONFIG.absentCategory || "Absent") && !/^choice \d+$/i.test(c) && !/birthday|coordinator/i.test(c); };
+const svcRank = c => /morning|\ba\.?m\b/i.test(c) ? 0 : /noon|midday|afternoon/i.test(c) ? 1 : /evening|night|\bp\.?m\b/i.test(c) ? 3 : 2;   // earlier in the day first
+const isSvcMarker = i => !!i && isSvcCat(i.category) && !svcFilled(i.fullName) && !svcFilled(i.role) && !i.personId && !i.email && !svcFilled(i.role2) && !svcFilled(i.guestName);
+function svcsOn(k){
+  const list = [];
+  for (const i of S.items){ if (i.date == k && !isProfile(i)){ const c = String(i.category || "").trim(); if (isSvcCat(c) && !list.includes(c)) list.push(c); } }
+  list.sort((a, b) => svcRank(a) - svcRank(b) || a.localeCompare(b));   // services already on the schedule first, then ones just added
+  ((S.svcAdded || {})[k] || []).forEach(c => { if (!list.includes(c)) list.push(c); });
+  return list;
+}
+let svcMemo = { key: "", val: "" };
+function svcNow(k){
+  if (S.svcOff || !(S.view === "admin" || S.calEdit) || k !== S.adminDate) return "";
+  const key = k + "|" + S.items.length + "|" + ((S.svcSel || {})[k] || "") + "|" + ((S.svcAdded || {})[k] || []).join(",") + "|" + S.items.filter(i => i.date == k).map(i => i.category).join(",");
+  if (svcMemo.key === key) return svcMemo.val;
+  const list = svcsOn(k), c = (S.svcSel || {})[k];
+  return (svcMemo = { key, val: list.length > 1 ? (list.includes(c) ? c : list[0]) : (list[0] || "") }).val;
+}
+const inSvc = (i, svc) => !svc || !isSvcCat(i.category) || String(i.category).trim() === svc;
+function svcBar(k){
+  const list = svcsOn(k), cur = svcNow(k);
+  const chips = list.length > 1 || ((S.svcAdded || {})[k] || []).length ? list.map(c => `<button type="button" class="svc-chip ${c === cur ? "on" : ""}" data-act="svc-pick" data-date="${k}" data-svc="${esc(c)}" aria-pressed="${c === cur}">${esc(c)}</button>`).join("") : "";
+  const left = serviceChoices().filter(c => !list.includes(c));
+  const ask = S.svcAsk === k ? `<div class="svc-ask field"><label for="svc-new">Add another service on ${esc(fmtShort(k))}</label>
+      <div class="svc-ask-row"><select id="svc-new">${left.map(c => `<option>${esc(c)}</option>`).join("")}<option value="__other">Other…</option></select>
+      <input id="svc-other" type="text" placeholder="Service name" maxlength="60" hidden>
+      <button type="button" class="btn blue" data-act="svc-add-yes" data-date="${k}">Add</button><button type="button" class="linkbtn" data-act="svc-add-cancel">Cancel</button></div>
+      <span class="hint">Then add people for it like any other service.</span></div>` : "";
+  return `<div class="svc-bar" role="group" aria-label="Services this day">${chips}<button type="button" class="svc-chip svc-add" data-act="svc-add-ask" data-date="${k}">＋ Add Service</button></div>${ask}`;
+}
+function bySvc(items, draw){
+  items = (items || []).filter(i => !isSvcMarker(i));
+  const list = [...new Set(items.map(i => String(i.category || "").trim()).filter(isSvcCat))].sort((a, b) => svcRank(a) - svcRank(b) || a.localeCompare(b));
+  if (list.length < 2) return draw(items);
+  const other = items.filter(i => !isSvcCat(i.category));
+  return list.map(c => `<h3 class="svc-h">${esc(c)}</h3>` + draw(items.filter(i => String(i.category || "").trim() === c))).join("") + (other.length ? draw(other) : "");
+}
 function viewAdmin(){
   if (!isEditor()) return `${backBar("Edit Schedule")}<div class="empty">Only schedule admins can edit the schedule.</div>`;
   const dates = adminDateList(adminDates());
   if (!S.adminDate || !dates.includes(S.adminDate)) S.adminDate = dates.find(d => d >= S.adminDate) || dates[0] || todayKey();
   if (!dates.includes(S.adminDate)) dates.push(S.adminDate);
   const k = S.adminDate;
-  const dayRows = S.items.filter(i => !isProfile(i) && i.date === k && !i.archived);
-  const rows = dayRows.filter(i => !isNoService(i)).sort((x, y) => Number(x.id) - Number(y.id));   // same order as the SharePoint list
+  const dayRows = S.items.filter(i => !isProfile(i) && (i.date === k && inSvc(i, svcNow(k))) && !i.archived);
+  const rows = dayRows.filter(i => !isSvcMarker(i) && !isNoService(i)).sort((x, y) => Number(x.id) - Number(y.id));   // same order as the SharePoint list
   const chips = dates.map(d => { const x = fromKey(d); return `<button class="date-chip ${d === k ? "on" : ""}" data-act="admin-date" data-date="${d}" aria-pressed="${d === k}"><span>${x.toLocaleDateString(undefined,{weekday:"short"})}</span><b>${x.getDate()}</b><span>${x.toLocaleDateString(undefined,{month:"short"})}</span></button>`; }).join("");
   const cards = rows.map(i => {
     const sid = esc(i.id);
@@ -2006,6 +2056,7 @@ function viewAdmin(){
     <ol class="panel steps"><li>Choose an usher placement and/or an altar worker placement from the drop down menus.</li><li>Hit the <span class="inline-check" aria-label="check">${ICON.check}</span> to save.</li></ol>
     <div class="date-chips" role="group" aria-label="Service dates">${chips}${adminPickChip()}</div>
     ${adminPickField()}
+    ${svcBar(k)}
     ${adminDayHeader(k, dayRows)}
     ${adminNoService(k, dayRows)}
     ${adminTemplate(k, dayRows)}
@@ -2289,6 +2340,17 @@ document.addEventListener("click", async e => {
     }
     case "cat-edit": S.catEdit = b.dataset.date; render(); { const f = $("#cat-pick"); if (f){ f.focus(); try { f.showPicker(); } catch(_){} } } break;
     case "cat-cancel": S.catEdit = null; render(); break;
+    case "svc-pick": S.svcSel = { ...(S.svcSel || {}), [b.dataset.date]: b.dataset.svc }; S.svcAsk = null; S.catEdit = null; render(); break;
+    case "svc-add-ask": S.svcAsk = S.svcAsk === b.dataset.date ? null : b.dataset.date; render(); break;
+    case "svc-add-cancel": S.svcAsk = null; render(); break;
+    case "svc-add-yes": {
+      const k = b.dataset.date, sel = $("#svc-new")?.value || "", c = (sel === "__other" ? ($("#svc-other")?.value || "") : sel).trim().replace(/\s+/g, " ");
+      if (!c){ toast("Choose or type the service first.", true); break; }
+      if (!isSvcCat(c)){ toast("That name can't be used for a service.", true); break; }
+      S.svcAdded = { ...(S.svcAdded || {}) }; S.svcAdded[k] = [...new Set([...(S.svcAdded[k] || []), ...svcsOn(k), c])];
+      S.svcSel = { ...(S.svcSel || {}), [k]: c }; S.svcAsk = null; render();
+      toast(`${c} added for ${fmtShort(k)}. Now add the people serving.`); break;
+    }
     case "no-service": S.noSvcAsk = b.dataset.date; render(); break;
     case "no-service-keep": S.noSvcAsk = null; render(); break;
     case "no-service-yes": {
@@ -2314,7 +2376,7 @@ document.addEventListener("click", async e => {
       if (!isEditor() || S.tplBusy) break;
       const k = b.dataset.date, cat = ($("#tpl-cat")?.value || "").trim();
       if (!cat){ toast("Choose a Service Category first.", true); break; }
-      const rows = S.items.filter(i => !isProfile(i) && i.date === k && !i.archived);
+      const rows = S.items.filter(i => !isProfile(i) && (i.date === k && inSvc(i, svcNow(k))) && !i.archived);
       const miss = templateMissing(rows), call = templateCallTime(rows);
       let added = 0;
       try {
@@ -2467,9 +2529,10 @@ document.addEventListener("submit", async e => {
     return;
   }
   if (e.target.id === "catForm"){
+    { const v0 = $("#cat-pick")?.value || ""; if (v0) S.svcSel = { ...(S.svcSel || {}), [e.target.dataset.date]: v0 }; }
     if (!isEditor()) return;
     const k = e.target.dataset.date, v = $("#cat-pick").value.trim().replace(/\s+/g, " "); if (!v) return;
-    const list = S.items.filter(i => !isProfile(i) && i.date === k && !isNoService(i) && i.category !== v);
+    const list = S.items.filter(i => !isProfile(i) && (i.date === k && inSvc(i, svcNow(k))) && !isNoService(i) && i.category !== v);
     const btn = e.target.querySelector('button[type="submit"]'); btn.disabled = true; btn.classList.add("busy");
     try {
       for (let n = 0; n < list.length; n += 6)   // a few rows at a time
@@ -2568,6 +2631,7 @@ document.addEventListener("input", e => {
   if (e.target.id === "cat-pick"){ const f = e.target.form, v = e.target.value.trim(); f.querySelector(".save-btn").disabled = !v || v === f.dataset.cur; return; } if (e.target.id === "ab-notes") absState().notes = e.target.value; });
 
 document.addEventListener("change", async e => {
+  if (e.target.id === "svc-new"){ const o = $("#svc-other"); if (o){ o.hidden = e.target.value !== "__other"; if (!o.hidden) o.focus(); } return; }
   if (e.target.id === "team-filter"){ S.teamFilter = e.target.value; render(); return; }
   if (e.target.id === "ann-flyer"){
     const f = e.target.files[0]; if (!f) return;
@@ -3141,7 +3205,7 @@ const Onboarding = {
   }
 };
 
-Attendance.init({ g: (p, o) => API.g(p, o), render: () => { if (S.view === "attendance") render(); }, toast: (m, bad) => toast(m, bad), canEdit: () => isEditor(), services: () => { const k = todayKey(), rows = S.items.filter(i => !isProfile(i) && i.date === k && !i.archived);
+Attendance.init({ g: (p, o) => API.g(p, o), render: () => { if (S.view === "attendance") render(); }, toast: (m, bad) => toast(m, bad), canEdit: () => isEditor(), services: () => { const k = todayKey(), rows = S.items.filter(i => !isProfile(i) && (i.date === k && inSvc(i, svcNow(k))) && !i.archived);
     return rows.some(isNoService) ? [] : [...new Set(rows.map(i => i.category).filter(c => svcFilled(c) && !NOT_A_SERVICE.includes(c)))]; } });
 async function start(){
   S.phase = "boot"; render();
