@@ -735,7 +735,7 @@ const CONFIG = {
 
 const onAppHost = !CONFIG.appHosts || CONFIG.appHosts.some(h => h.startsWith(".") ? location.hostname.endsWith(h) : location.hostname === h);
 // Bump together with CACHE in sw.js whenever the app changes.
-const APP_VERSION = "138";
+const APP_VERSION = "139";
 const DEMO = !CONFIG.clientId || /[?&]demo\b/.test(location.search) || !onAppHost;
 const SCOPES = ["User.Read", "User.ReadBasic.All", "Sites.ReadWrite.All"];
 
@@ -926,7 +926,14 @@ const LiveAPI = {
   },
   async g(path, opts={}){
     const url = path.startsWith("https://") ? path : "https://graph.microsoft.com/v1.0" + path;
-    const res = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + await this.token(), ...(opts.headers||{}) } });
+    let res;
+    for (let attempt = 0; ; attempt++){
+      res = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + await this.token(), ...(opts.headers||{}) } });
+      // Microsoft throttles bursts (Add Staff, the Sunday/Wednesday preload, No Service clearing): wait and try again.
+      if (![429, 503, 504].includes(res.status) || attempt >= 3) break;
+      const wait = Math.min(30, Number(res.headers.get("Retry-After")) || 2 ** (attempt + 1));
+      await new Promise(r => setTimeout(r, wait * 1000));
+    }
     if (!res.ok){
       let detail = ""; try { detail = (await res.json()).error?.message || ""; } catch(e){}
       const err = new Error(`${res.status} ${detail || res.statusText}`); err.status = res.status; throw err;
@@ -1281,13 +1288,13 @@ function hydrateFlyers(){
     if (!el.isConnected) return;
     if (!url){ el.remove(); return; }
     el.dataset.url = url;
-    el.innerHTML = `<img alt="Flyer: ${esc(a ? a.text : "")}" src="${url}">`;
+    el.innerHTML = `<img alt="Flyer: ${esc(a ? a.text : "")}" src="${esc(url)}">`;
   });
 }
 function openLightbox(url, alt){
   const box = document.createElement("div");
   box.className = "lightbox"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Flyer");
-  box.innerHTML = `<button class="lb-close" aria-label="Close">×</button><img alt="${esc(alt || "")}" src="${url}">`;
+  box.innerHTML = `<button class="lb-close" aria-label="Close">×</button><img alt="${esc(alt || "")}" src="${esc(url)}">`;
   const close = () => { box.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = e => { if (e.key === "Escape") close(); };
   box.addEventListener("click", close); document.addEventListener("keydown", onKey);
@@ -2226,7 +2233,7 @@ async function shareApp(){
   try { await navigator.clipboard.writeText(text + "\n" + url); toast("Link copied. Paste it into a text or email to your team."); }
   catch(_){ prompt("Copy this link and send it to your team:", url); }
 }
-function shareBtn(){ return isEditor() ? `<button class="btn share-app" data-act="share-app">${ICON.share}Share App</button>` : ""; }
+
 const wantsInstall = /[?&]install\b/.test(location.search);
 function installGuide(force=false){
   if (!force && !wantsInstall) return "";
@@ -2372,8 +2379,6 @@ document.addEventListener("click", async e => {
       } catch(err){ S.busy.delete("mg-" + p.id); toast("Couldn't delete. " + err.message, true); render(); }
       break;
     }
-    case "share-site":
-    case "link-acct":
     case "access-setup": await Onboarding.action(b.dataset.id, true, b.dataset.email); break;
     case "access-check": await Onboarding.action(b.dataset.id, false); break;
 
@@ -2413,9 +2418,7 @@ document.addEventListener("click", async e => {
     case "cal-prev": S.cal.month = new Date(S.cal.month.getFullYear(), S.cal.month.getMonth()-1, 1); render(); break;
     case "cal-next": S.cal.month = new Date(S.cal.month.getFullYear(), S.cal.month.getMonth()+1, 1); render(); break;
     case "cal-today": { const t = new Date(); S.cal.month = new Date(t.getFullYear(), t.getMonth(), 1); S.cal.sel = todayKey(); render(); break; }
-    case "copy": try { await navigator.clipboard.writeText(b.dataset.text); toast("Phone number copied"); } catch(err){ toast("Select the number to copy it", true); } break;
     case "badge-on": await Push.enable(); break;
-    case "push-off": try { await Push.disable(); toast("Notifications turned off on this device"); } catch(err){ toast(err.message, true); } break;
     case "wall": go("member", b.dataset.id); requestAnimationFrame(() => { const w = document.getElementById("wall"); if (w) w.scrollIntoView({ block: "start", behavior: "smooth" }); }); break;
     case "msg-ask": S.confirmMsg = b.dataset.id; render(); break;
     case "admin-open": if (b.dataset.date){ S.adminDate = b.dataset.date; S.adminExtra = b.dataset.date; } S.catEdit = null; S.noSvcAsk = null; S.pickOpen = false; go("admin"); break;
@@ -2952,19 +2955,6 @@ function adminSlot(p){
   const btn = `<button class="btn admin-toggle ${on ? "off" : ""}" data-act="admin-set" data-id="${esc(p.id)}" data-on="${on ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "Saving…" : on ? "Remove Admin" : "☆ Make Admin"}</button>`;
   return on ? `<span class="admin-slot">${tag}${btn}</span>` : btn;
 }
-function adminControl(p){
-  if (!isEditor() || !p || p.gone || p.id == null || String(p.id).startsWith("p-")) return "";
-  const em = personAdminEmail(p), on = isAdminPerson(p), built = BASE_EDITORS.includes(em), busy = S.busy.has("adm-" + p.id);
-  const me = !DEMO && S.me && S.me.emails.some(e => String(e).toLowerCase() === em);
-  const nm = esc(p.first || firstOf(p.fullName) || "them");
-  let body;
-  if (!em) body = `<p class="hint" style="margin:0">Add or link ${nm}’s email first; admin access goes by the email they sign in with.</p>`;
-  else if (built) body = `<p class="hint" style="margin:0">${nm} is a built-in admin for this app.</p>`;
-  else if (on && me) body = `<p class="hint" style="margin:0">You're an admin. Another admin can remove your admin access.</p>`;
-  else body = `<p class="hint" style="margin:0">${on ? `${nm} can edit the schedule, announcements and the team.` : `Admins can edit the schedule, announcements and the team.`}</p>
-      <div class="actions"><button class="btn ${on ? "decline-soft" : "blue"}" data-act="admin-set" data-id="${esc(p.id)}" data-on="${on ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "Saving…" : on ? "Remove Admin" : "★ Make Admin"}</button></div>`;
-  return `<section class="panel stack admin-ctl"><h2 class="section-label" style="margin:0">Admin Privileges</h2>${body}</section>`;
-}
 /* Admins: edit a team member's About card (birthday, phone; email too while it isn't linked to a sign-in). */
 const canEditCard = p => isEditor() && !!p && p.id != null && !String(p.id).startsWith("p-") && isProfile(p) && p.editable !== false;
 function cardEditBtn(p){
@@ -2990,21 +2980,6 @@ function adminTag(p){
   return hit ? `<span class="pill admin-tag" title="Can edit the schedule and announcements">★ Admin</span>` : "";
 
 }
-/* The site user id for an email (adds the person to the site's user list if needed). */
-async function siteUserId(email){
-  if (!email) return "";
-  const known = (S.users || []).find(u => lc(u.email) === lc(email)); if (known) return String(known.id);
-  if (DEMO) return "";
-  try {
-    const tok = (await API.msal.acquireTokenSilent({ scopes: [`https://${CONFIG.siteHost}/AllSites.Write`], account: API.account })).accessToken;
-    const res = await fetch(`https://${CONFIG.siteHost}${CONFIG.sitePath}/_api/web/ensureuser`, { method: "POST",
-      headers: { Authorization: "Bearer " + tok, Accept: "application/json;odata=nometadata", "Content-Type": "application/json;odata=nometadata" },
-      body: JSON.stringify({ logonName: email }) });
-    if (!res.ok) return "";
-    return String((await res.json()).Id || "");
-  } catch(e){ return ""; }
-}
-
 /* Onboarding uses the signed-in leader's delegated permissions. No service keys. */
 const Onboarding = {
   field: null, schemaError: '', details: new Map(), busy: new Set(), identities: new Map(),
@@ -3335,6 +3310,14 @@ start();
 /* When someone comes back to an app that's already open, check for a newer version and refresh to it,
    unless they're in the middle of editing something. */
 let lastVersionCheck = 0;
+/* True while someone is typing, has unsaved changes, or a multi-step save is running (reloading or redrawing
+   then would lose their work or leave a date half-changed). */
+function userIsBusy(){
+  return !!(S.annEdit || (S.adminUnlocked && S.adminUnlocked.size) || S.cardEdit || S.tplBusy || S.delBusy || S.noSvcBusy || preloadRunning || Attendance.busy
+    || document.querySelector(".save-btn:not(:disabled)")
+    || document.querySelector("#wall-text, #ann-text, #att-count, #att-notes")?.value
+    || document.activeElement?.closest("#personForm, #cardEditForm, #attForm, #newPersonForm, #absenceForm, #placesForm"));
+}
 async function checkForUpdate(){
   if (DEMO || Date.now() - lastVersionCheck < 30000) return;
   lastVersionCheck = Date.now();
@@ -3342,9 +3325,7 @@ async function checkForUpdate(){
     const text = await fetch("index.html?v=" + Date.now(), { cache: "no-store" }).then(r => r.ok ? r.text() : "");
     const live = (text.match(/APP_VERSION = "([^"]+)"/) || [])[1];
     if (!live || live === APP_VERSION) return;
-    const busy = S.annEdit || (S.adminUnlocked && S.adminUnlocked.size) || document.querySelector(".save-btn:not(:disabled)")
-      || document.querySelector("#wall-text, #ann-text")?.value || document.activeElement?.closest("#personForm");
-    if (busy){ toast("A new version of the app is ready. It will load next time you open it."); return; }
+    if (userIsBusy()){ toast("A new version of the app is ready. It will load next time you open it."); return; }
     navigator.serviceWorker?.getRegistration().then(r => r && r.update()).catch(() => {});
     location.reload();
   } catch(e){}
@@ -3353,7 +3334,7 @@ async function checkForUpdate(){
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState === "visible") checkForUpdate();
   if (document.visibilityState !== "visible" || S.phase !== "ready" || DEMO) return;
-  try { S.announcements = await LiveAPI.announcements(); S.messages = await LiveAPI.messages(); if (S.view === "home" || S.view === "member") render(); } catch(e){}
+  try { S.announcements = await LiveAPI.announcements(); S.messages = await LiveAPI.messages(); if ((S.view === "home" || S.view === "member") && !userIsBusy()) render(); } catch(e){}
   updateBadge();
 });
 </script>
